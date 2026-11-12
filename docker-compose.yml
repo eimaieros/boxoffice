@@ -1,0 +1,71 @@
+# `docker compose up`, then http://localhost:8000/api/events/
+# Confirmation emails go to the worker's log: `docker compose logs -f worker`.
+x-app-env: &app-env
+  POSTGRES_HOST: db
+  POSTGRES_DB: boxoffice
+  POSTGRES_USER: postgres
+  POSTGRES_PASSWORD: postgres
+  CELERY_BROKER_URL: redis://redis:6379/0
+  DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
+  HOLD_TTL_SECONDS: ${HOLD_TTL_SECONDS:-600}
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: boxoffice
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    # Published so the test suite can run from the host against this database.
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d boxoffice"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  web:
+    build: .
+    command: >
+      sh -c "python manage.py migrate --noinput &&
+             python manage.py seed_demo &&
+             gunicorn boxoffice.wsgi --bind 0.0.0.0:8000 --workers 3"
+    environment: *app-env
+    ports: ["8000:8000"]
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      # The slim image has no curl. Healthy means migrated and serving, which
+      # is what the worker and beat wait for before they start.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health/')"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  worker:
+    build: .
+    command: celery -A boxoffice worker --loglevel=info
+    environment: *app-env
+    depends_on:
+      web: { condition: service_healthy }
+
+  beat:
+    build: .
+    # The schedule file goes to /tmp: the app user can't write to /app.
+    command: celery -A boxoffice beat --loglevel=info --schedule /tmp/celerybeat-schedule
+    environment: *app-env
+    depends_on:
+      web: { condition: service_healthy }
+
+volumes:
+  pgdata:
