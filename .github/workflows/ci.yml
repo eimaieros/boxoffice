@@ -53,8 +53,15 @@ jobs:
 
       # The concurrency tests repeat the checkout-against-sweep race 15 times
       # per run; a lucky ordering on one run is not a pass.
+      # `set -o pipefail`: in a pipeline the exit status belongs to the last
+      # command, and `tee` always succeeds.
       - name: Tests
-        run: pytest -q
+        run: |
+          set -o pipefail
+          pytest -q | tee /tmp/pytest.txt
+
+      - name: The README still says how many tests there are
+        run: python tools/contagem.py /tmp/pytest.txt
 
       - name: Management commands against a migrated database
         run: |
