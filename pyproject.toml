@@ -1,7 +1,7 @@
 [project]
 name = "boxoffice"
 version = "0.1.0"
-description = "A ticket-booking backend in Django: holds that expire, a checkout that never charges twice, and a database that refuses to oversell."
+description = "A ticketing backend in Django and PostgreSQL: holds that expire, a checkout you can retry, and stock that can't oversell."
 requires-python = ">=3.10"
 license = { text = "MIT" }
 
