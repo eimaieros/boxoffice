@@ -1,0 +1,19 @@
+[project]
+name = "boxoffice"
+version = "0.1.0"
+description = "A ticket-booking backend in Django: holds that expire, a checkout that never charges twice, and a database that refuses to oversell."
+requires-python = ">=3.10"
+license = { text = "MIT" }
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "boxoffice.settings_test"
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+extend-exclude = ["tickets/migrations"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "DJ"]
