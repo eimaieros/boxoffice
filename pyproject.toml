@@ -2,7 +2,7 @@
 name = "boxoffice"
 version = "0.1.0"
 description = "A ticketing backend in Django and PostgreSQL: holds that expire, a checkout you can retry, and stock that can't oversell."
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 license = { text = "MIT" }
 
 [tool.pytest.ini_options]
@@ -12,7 +12,7 @@ addopts = "-ra"
 
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+target-version = "py312"
 extend-exclude = ["tickets/migrations"]
 
 [tool.ruff.lint]
