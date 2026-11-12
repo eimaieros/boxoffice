@@ -6,8 +6,13 @@ x-app-env: &app-env
   POSTGRES_USER: postgres
   POSTGRES_PASSWORD: postgres
   CELERY_BROKER_URL: redis://redis:6379/0
-  DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
+  # "web" so that fakepay, running in the worker, can deliver its webhooks
+  # to the API over the compose network the way a real provider would.
+  DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,web
   HOLD_TTL_SECONDS: ${HOLD_TTL_SECONDS:-600}
+  PAYMENT_TTL_SECONDS: ${PAYMENT_TTL_SECONDS:-900}
+  PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-dev-only-webhook-secret}
+  FAKEPAY_WEBHOOK_URL: http://web:8000/api/webhooks/payments/
 
 services:
   db:

@@ -3,11 +3,12 @@ from rest_framework import status, viewsets
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from . import idempotency, inventory
+from . import fakepay, idempotency, inventory, payments
 from .models import Event, Hold, Order
 from .serializers import (
     CheckoutRequestSerializer,
     EventSerializer,
+    FakePayRequestSerializer,
     HoldRequestSerializer,
     HoldSerializer,
     OrderSerializer,
@@ -96,6 +97,40 @@ class OrderDetailView(APIView):
         except Order.DoesNotExist:
             return Response(status=status.HTTP_404_NOT_FOUND)
         return Response(OrderSerializer(order).data)
+
+
+class PaymentWebhookView(APIView):
+    """Where the payment provider tells us a payment succeeded or failed."""
+
+    def post(self, request):
+        # The signature is over the exact bytes received, so read the raw body
+        # before anything parses it.
+        body = request.body
+        try:
+            outcome = payments.handle(body, request.headers.get(payments.SIGNATURE_HEADER))
+        except payments.InvalidSignature:
+            return Response({"detail": "Bad signature."}, status=status.HTTP_400_BAD_REQUEST)
+        except payments.InvalidEvent as error:
+            return Response({"detail": str(error)}, status=status.HTTP_400_BAD_REQUEST)
+        except Order.DoesNotExist:
+            return Response({"detail": "No such order."}, status=status.HTTP_404_NOT_FOUND)
+        return Response({"status": outcome})
+
+
+class FakePayView(APIView):
+    """The provider's payment page, reduced to one POST: pay, or be declined."""
+
+    def post(self, request, order_id):
+        incoming = FakePayRequestSerializer(data=request.data)
+        incoming.is_valid(raise_exception=True)
+        try:
+            payment, created = fakepay.pay(order_id, incoming.validated_data["outcome"])
+        except Order.DoesNotExist:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        return Response(
+            {"order_id": str(payment.order_id), "outcome": payment.outcome},
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+        )
 
 
 class HealthView(APIView):

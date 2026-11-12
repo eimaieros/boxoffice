@@ -88,7 +88,8 @@ def test_a_checked_out_hold_cannot_be_released(api, standing):
 
     assert response.status_code == 409
     assert response.json()["code"] == "hold_converted"
-    assert (refreshed(standing).held, standing.sold) == (0, 2)
+    # The tickets now belong to the order waiting for payment, so still held.
+    assert (refreshed(standing).held, standing.sold) == (2, 0)
 
 
 def test_lapsed_holds_are_swept_before_saying_sold_out(api, make_ticket_type):

@@ -22,7 +22,7 @@ def lapse(hold):
     Hold.objects.filter(pk=hold.pk).update(expires_at=timezone.now() - timedelta(seconds=1))
 
 
-def test_checkout_confirms_the_order_and_moves_held_to_sold(api, make_ticket_type):
+def test_checkout_makes_an_order_that_waits_for_payment(api, make_ticket_type):
     seated = make_ticket_type(price_cents=6500)
     placed = inventory.place_hold(seated, 3)
 
@@ -31,8 +31,12 @@ def test_checkout_confirms_the_order_and_moves_held_to_sold(api, make_ticket_typ
     assert response.status_code == 201
     body = response.json()
     assert (body["quantity"], body["amount_cents"], body["currency"]) == (3, 19500, "EUR")
+    assert body["status"] == "pending"
+    assert body["pay_url"] == f"/fakepay/orders/{body['id']}/pay/"
     assert refreshed(placed).status == Hold.Status.CONVERTED
-    assert (refreshed(seated).held, seated.sold) == (0, 3)
+    # Not sold yet: the tickets move from the basket to the order.
+    assert (refreshed(seated).held, seated.sold) == (3, 0)
+    assert inventory.audit() == []
     assert api.get(f"/api/orders/{body['id']}/").json() == body
 
 
@@ -59,7 +63,7 @@ def test_a_retry_with_the_same_key_gets_the_same_order(api, standing):
     assert retry["Idempotent-Replayed"] == "true"
     assert not first.has_header("Idempotent-Replayed")
     assert Order.objects.count() == 1
-    assert refreshed(standing).sold == 2
+    assert (refreshed(standing).held, standing.sold) == (2, 0)
 
 
 def test_the_same_key_with_a_different_request_is_422(api, standing):
@@ -118,7 +122,7 @@ def test_a_hold_can_only_be_checked_out_once(api, standing):
     assert second.status_code == 409
     assert second.json()["code"] == "hold_converted"
     assert Order.objects.count() == 1
-    assert refreshed(standing).sold == 2
+    assert (refreshed(standing).held, standing.sold) == (2, 0)
 
 
 def test_a_released_hold_cannot_be_checked_out(api, standing):

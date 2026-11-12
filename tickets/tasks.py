@@ -1,3 +1,5 @@
+import urllib.error
+import urllib.request
 from datetime import timedelta
 
 from celery import shared_task
@@ -5,7 +7,7 @@ from django.conf import settings
 from django.core.mail import send_mail
 from django.utils import timezone
 
-from . import inventory
+from . import fakepay, inventory, payments
 from .models import IdempotencyKey, Order
 
 SWEEP_BATCH = 500
@@ -61,7 +63,7 @@ def send_order_confirmation(self, order_id):
 
 @shared_task
 def send_pending_confirmations(older_than_seconds=120):
-    """The safety net for confirmations that were never queued.
+    """The safety net for confirmations of paid orders that were never queued.
 
     `on_commit(..., robust=True)` means an order still succeeds when the
     broker is down at that moment; the orders table itself is the record of
@@ -69,7 +71,7 @@ def send_pending_confirmations(older_than_seconds=120):
     """
     cutoff = timezone.now() - timedelta(seconds=older_than_seconds)
     pending = Order.objects.filter(
-        confirmation_sent_at__isnull=True, created_at__lte=cutoff
+        status=Order.Status.PAID, confirmation_sent_at__isnull=True, paid_at__lte=cutoff
     ).values_list("pk", flat=True)[:200]
     for order_id in pending:
         send_order_confirmation.delay(str(order_id))
@@ -81,3 +83,47 @@ def purge_idempotency_keys():
     cutoff = timezone.now() - timedelta(seconds=settings.IDEMPOTENCY_KEY_TTL_SECONDS)
     deleted, _ = IdempotencyKey.objects.filter(created_at__lt=cutoff).delete()
     return deleted
+
+
+@shared_task
+def expire_unpaid_orders():
+    """Settle pending orders past their payment deadline, one at a time.
+
+    Each one is checked with the provider first (see payments.reconcile), so
+    an order whose webhook got lost is marked paid instead of expired.
+    """
+    due = Order.objects.filter(
+        status=Order.Status.PENDING, expires_at__lte=timezone.now()
+    ).order_by("expires_at")[:200]
+    outcomes = {}
+    for order in due:
+        outcome = payments.reconcile(order)
+        outcomes[outcome] = outcomes.get(outcome, 0) + 1
+    return outcomes
+
+
+# The provider's side of the conversation. A real provider retries for days;
+# five tries with backoff is enough to show the receiving end copes.
+@shared_task(bind=True, max_retries=5)
+def deliver_webhook(self, event):
+    body = fakepay.encode(event)
+    header = payments.sign(body)
+    url = settings.FAKEPAY_WEBHOOK_URL
+    if not url:
+        return payments.handle(body, header)
+    request = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={"Content-Type": "application/json", payments.SIGNATURE_HEADER: header},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return response.status
+    except urllib.error.HTTPError as exc:
+        if exc.code < 500:
+            # Our side rejected it on purpose; the same bytes will be rejected again.
+            return exc.code
+        raise self.retry(exc=exc, countdown=2**self.request.retries * 10) from exc
+    except (urllib.error.URLError, TimeoutError) as exc:
+        raise self.retry(exc=exc, countdown=2**self.request.retries * 10) from exc

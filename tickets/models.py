@@ -95,8 +95,19 @@ class Hold(models.Model):
 
 
 class Order(models.Model):
+    """A checked-out hold waiting for, or past, its payment.
+
+    While an order is pending its tickets still count as held: checkout moves
+    them from the basket to the order, it doesn't sell them. They become sold
+    when the payment provider confirms the payment, and go back on sale if the
+    payment fails or never arrives.
+    """
+
     class Status(models.TextChoices):
-        CONFIRMED = "confirmed"
+        PENDING = "pending"
+        PAID = "paid"
+        FAILED = "failed"
+        EXPIRED = "expired"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     # One hold becomes at most one order, and the database is what says so.
@@ -106,12 +117,60 @@ class Order(models.Model):
     email = models.EmailField()
     amount_cents = models.PositiveIntegerField()
     currency = models.CharField(max_length=3)
-    status = models.CharField(max_length=10, choices=Status.choices, default=Status.CONFIRMED)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
     created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    paid_at = models.DateTimeField(null=True, blank=True)
+    # The provider took the money after the order had already expired and its
+    # tickets had gone back on sale. Somebody owes this customer a refund.
+    refund_due = models.BooleanField(default=False)
     confirmation_sent_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [
+            models.Index(
+                fields=["expires_at"],
+                condition=Q(status="pending"),
+                name="order_pending_expiry_idx",
+            ),
+        ]
 
     def __str__(self):
         return f"Order {self.pk}"
+
+
+class WebhookEvent(models.Model):
+    """Every payment event we have acted on, so a redelivery is a no-op."""
+
+    event_id = models.CharField(max_length=100, unique=True)
+    type = models.CharField(max_length=50)
+    payload = models.JSONField()
+    received_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return self.event_id
+
+
+class FakePayment(models.Model):
+    """The payment provider's own record of a payment.
+
+    In real life this table lives at Adyen, Mollie or Stripe. It is here only
+    so the whole thing runs with one `docker compose up`; our code reads it
+    through `tickets.fakepay`, the way it would call a provider's API.
+    """
+
+    class Outcome(models.TextChoices):
+        SUCCEEDED = "succeeded"
+        DECLINED = "declined"
+
+    order_id = models.UUIDField(unique=True)
+    amount_cents = models.PositiveIntegerField()
+    currency = models.CharField(max_length=3)
+    outcome = models.CharField(max_length=10, choices=Outcome.choices)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f"{self.outcome} {self.order_id}"
 
 
 class IdempotencyKey(models.Model):

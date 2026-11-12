@@ -77,6 +77,14 @@ REST_FRAMEWORK = {
 
 # How long a customer keeps tickets in the basket before they go back on sale.
 HOLD_TTL_SECONDS = int(env("HOLD_TTL_SECONDS", "600"))
+# How long a checked-out order waits for its payment before the tickets go back on sale.
+PAYMENT_TTL_SECONDS = int(env("PAYMENT_TTL_SECONDS", "900"))
+# Shared secret for the payment provider's webhook signatures. Real providers
+# give you one per endpoint; fakepay reads it from the same setting.
+PAYMENT_WEBHOOK_SECRET = env("PAYMENT_WEBHOOK_SECRET", "dev-only-webhook-secret")
+# Where fakepay delivers its webhooks. Empty means "call the handler in
+# process", which is what the tests use; docker compose sets a real URL.
+FAKEPAY_WEBHOOK_URL = env("FAKEPAY_WEBHOOK_URL", "")
 # How long a checkout response is kept for replay. A client retrying after a
 # day is not retrying, it's a new purchase.
 IDEMPOTENCY_KEY_TTL_SECONDS = int(env("IDEMPOTENCY_KEY_TTL_SECONDS", "86400"))
@@ -87,6 +95,7 @@ CELERY_TASK_ACKS_LATE = True
 CELERY_WORKER_PREFETCH_MULTIPLIER = 1
 CELERY_BEAT_SCHEDULE = {
     "expire-stale-holds": {"task": "tickets.tasks.expire_stale_holds", "schedule": 30.0},
+    "expire-unpaid-orders": {"task": "tickets.tasks.expire_unpaid_orders", "schedule": 60.0},
     "send-pending-confirmations": {
         "task": "tickets.tasks.send_pending_confirmations",
         "schedule": 60.0,

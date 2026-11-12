@@ -38,7 +38,8 @@ def test_the_sweep_leaves_checked_out_and_released_holds_alone(standing):
     inventory.release_hold(released.pk)
 
     assert inventory.expire_holds() == 0
-    assert (refreshed(standing).held, standing.sold) == (0, 1)
+    # The checked-out ticket sits in an order waiting for payment.
+    assert (refreshed(standing).held, standing.sold) == (1, 0)
 
 
 def test_the_task_works_through_a_backlog_in_batches(standing, monkeypatch):

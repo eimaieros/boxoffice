@@ -46,6 +46,8 @@ class CheckoutRequestSerializer(serializers.Serializer):
 
 
 class OrderSerializer(serializers.ModelSerializer):
+    pay_url = serializers.SerializerMethodField()
+
     class Meta:
         model = Order
         fields = [
@@ -57,5 +59,20 @@ class OrderSerializer(serializers.ModelSerializer):
             "amount_cents",
             "currency",
             "status",
+            "expires_at",
+            "paid_at",
+            "refund_due",
             "created_at",
+            "pay_url",
         ]
+
+    def get_pay_url(self, order):
+        # Where the customer would be sent to pay. With a real provider this
+        # is the hosted payment page it returns when the payment is created.
+        if order.status != Order.Status.PENDING:
+            return None
+        return f"/fakepay/orders/{order.pk}/pay/"
+
+
+class FakePayRequestSerializer(serializers.Serializer):
+    outcome = serializers.ChoiceField(choices=["succeeded", "declined"])

@@ -1,4 +1,5 @@
 import threading
+import uuid
 from datetime import timedelta
 
 import pytest
@@ -6,6 +7,7 @@ from django.db import connection
 from django.utils import timezone
 from rest_framework.test import APIClient
 
+from tickets import fakepay, payments
 from tickets.models import Event, TicketType
 
 
@@ -38,6 +40,33 @@ def make_ticket_type(event):
 @pytest.fixture
 def standing(make_ticket_type):
     return make_ticket_type()
+
+
+@pytest.fixture
+def webhook(api):
+    """Send a payment event the way the provider would: signed, as raw JSON."""
+
+    def send(order, event_type="payment.succeeded", event_id=None, signature=None, **data):
+        event = {
+            "id": event_id or f"evt_{uuid.uuid4().hex}",
+            "type": event_type,
+            "created": 0,
+            "data": {
+                "order_id": str(order.pk),
+                "amount_cents": order.amount_cents,
+                "currency": order.currency,
+                **data,
+            },
+        }
+        body = fakepay.encode(event)
+        return api.post(
+            "/api/webhooks/payments/",
+            data=body,
+            content_type="application/json",
+            HTTP_FAKEPAY_SIGNATURE=signature or payments.sign(body),
+        )
+
+    return send
 
 
 @pytest.fixture

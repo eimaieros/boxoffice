@@ -67,7 +67,7 @@ def test_a_double_click_on_pay_makes_one_order(standing, race):
     assert len({r.json()["id"] for r in responses}) == 1
     assert sum(r.has_header("Idempotent-Replayed") for r in responses) == 7
     assert Order.objects.count() == 1
-    assert refreshed(standing).sold == 2
+    assert (refreshed(standing).held, standing.sold) == (2, 0)
 
 
 def test_two_tabs_with_different_keys_still_make_one_order(standing, race):
@@ -85,7 +85,7 @@ def test_two_tabs_with_different_keys_still_make_one_order(standing, race):
 
     assert sorted(r.status_code for r in responses) == [201] + [409] * 7
     assert Order.objects.count() == 1
-    assert (refreshed(standing).held, standing.sold) == (0, 2)
+    assert (refreshed(standing).held, standing.sold) == (2, 0)
 
 
 @pytest.mark.parametrize("attempt", range(15))
@@ -104,7 +104,7 @@ def test_checkout_and_sweep_racing_for_one_hold_have_exactly_one_winner(standing
 
     if isinstance(checkout_result, Order):
         assert sweep_result == 0
-        assert (refreshed(standing).held, standing.sold) == (0, 2)
+        assert (refreshed(standing).held, standing.sold) == (2, 0)
     else:
         assert isinstance(checkout_result, inventory.HoldGone)
         assert sweep_result == 1
