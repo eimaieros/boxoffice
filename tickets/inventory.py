@@ -18,7 +18,7 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import F
+from django.db.models import F, Sum
 from django.utils import timezone
 
 from .models import Hold, Order, TicketType
@@ -175,18 +175,24 @@ def audit():
 
     Returns a list of (ticket_type, counted_held, counted_sold) for every type
     whose counters disagree with its holds and orders. Empty means consistent.
+    The counting happens in PostgreSQL, so this stays one query per table
+    however many orders there are.
     """
-    held = defaultdict(int)
-    for type_id, quantity in Hold.objects.filter(status=Hold.Status.ACTIVE).values_list(
-        "ticket_type_id", "quantity"
-    ):
-        held[type_id] += quantity
-    sold = defaultdict(int)
-    for type_id, quantity in Order.objects.values_list("ticket_type_id", "quantity"):
-        sold[type_id] += quantity
+    held = dict(
+        Hold.objects.filter(status=Hold.Status.ACTIVE)
+        .values("ticket_type")
+        .annotate(total=Sum("quantity"))
+        .values_list("ticket_type", "total")
+    )
+    sold = dict(
+        Order.objects.values("ticket_type")
+        .annotate(total=Sum("quantity"))
+        .values_list("ticket_type", "total")
+    )
 
     drift = []
     for ticket_type in TicketType.objects.select_related("event").order_by("pk"):
-        if (ticket_type.held, ticket_type.sold) != (held[ticket_type.pk], sold[ticket_type.pk]):
-            drift.append((ticket_type, held[ticket_type.pk], sold[ticket_type.pk]))
+        counted = (held.get(ticket_type.pk, 0), sold.get(ticket_type.pk, 0))
+        if (ticket_type.held, ticket_type.sold) != counted:
+            drift.append((ticket_type, *counted))
     return drift
