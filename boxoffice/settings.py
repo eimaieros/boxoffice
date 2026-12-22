@@ -103,5 +103,9 @@ CELERY_BEAT_SCHEDULE = {
     "purge-idempotency-keys": {"task": "tickets.tasks.purge_idempotency_keys", "schedule": 3600.0},
 }
 
-EMAIL_BACKEND = env("EMAIL_BACKEND", "django.core.mail.backends.console.EmailBackend")
+# Django 6.1 replaced EMAIL_BACKEND with MAILERS. The environment variable keeps
+# its old name so existing deployments and docker-compose need no change.
+MAILERS = {
+    "default": {"BACKEND": env("EMAIL_BACKEND", "django.core.mail.backends.console.EmailBackend")},
+}
 DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", "tickets@boxoffice.local")

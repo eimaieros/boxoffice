@@ -15,7 +15,7 @@ the write.
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
 ![94 tests](https://img.shields.io/badge/tests-94-brightgreen)
 
-Built with Django 5.2 (LTS), Django REST Framework, PostgreSQL 16, Celery and Redis.
+Built with Django 6.1, Django REST Framework, PostgreSQL 16, Celery and Redis.
 
 ```bash
 git clone <this-repo> && cd boxoffice
