@@ -3,8 +3,8 @@
 Set OTEL_EXPORTER_OTLP_ENDPOINT and every request, query and task becomes a
 span. The trace travels with the work: Celery carries it in the message's
 headers and urllib in the webhook's, so a payment, the webhook a worker
-delivers, the request that applies it and the email after it are one trace
-across four processes. Without the variable nothing here is even imported.
+delivers, the request that applies it and the email after it are one trace.
+Without the variable nothing here is even imported.
 
 The spans hold the text of each query, never its values, so no customer's
 email address ends up in a trace.

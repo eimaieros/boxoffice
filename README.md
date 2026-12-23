@@ -269,8 +269,9 @@ The email is sent by a Celery task queued with
 
 ## Following a payment
 
-One request pays. What it sets off crosses four processes, and when a customer
-says the email never came, the question is where it stopped.
+One request pays. What it sets off goes to a worker, back to the API and to a
+worker again, and when a customer says the email never came, the question is
+where it stopped.
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.tracing.yml up
@@ -310,8 +311,8 @@ The last line is the point. It opens a sale from inside the cluster, where eight
 buyers at a time hold, check out and pay for two minutes, and replaces every web
 and worker pod while they do. It fails if one buyer gets an error, if an order
 isn't confirmed as paid, or if the audit finds a ticket out of place. The first
-time CI ran it, 10,455 people bought a ticket, none of them got an error and
-every order was paid. What makes it pass:
+time CI ran it, 10,455 simulated buyers got their ticket, none of them saw an
+error and every order was paid. What makes it pass:
 
 - **A pod keeps serving for five seconds after it's told to stop.** It is taken
   out of the Service at the same moment, but not every node hears about it at
