@@ -59,6 +59,12 @@ DATABASES = {
         "PASSWORD": env("POSTGRES_PASSWORD", "postgres"),
         "HOST": env("POSTGRES_HOST", "localhost"),
         "PORT": env("POSTGRES_PORT", "5432"),
+        # Opening a connection costs a password handshake, 7 ms where I
+        # measured it: more than everything else in a hold put together. So
+        # each worker keeps its own, and checks it before reusing it, because
+        # a database that restarted must not come out as a 500.
+        "CONN_MAX_AGE": int(env("POSTGRES_CONN_MAX_AGE", "60")),
+        "CONN_HEALTH_CHECKS": True,
     }
 }
 
