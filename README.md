@@ -13,9 +13,11 @@ the write.
 [![CI](https://github.com/eimaieros/boxoffice/actions/workflows/ci.yml/badge.svg)](https://github.com/eimaieros/boxoffice/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
-![94 tests](https://img.shields.io/badge/tests-94-brightgreen)
+![96 tests](https://img.shields.io/badge/tests-96-brightgreen)
 
 Built with Django 6.1, Django REST Framework, PostgreSQL 16, Celery and Redis.
+Traced with OpenTelemetry. Runs on Kubernetes, where CI deploys it in the middle
+of a sale.
 
 ```bash
 git clone <this-repo> && cd boxoffice
@@ -57,13 +59,20 @@ To watch a hold expire, start with `HOLD_TTL_SECONDS=20 docker compose up`, plac
 hold and don't pay: within half a minute of the deadline, beat sweeps it and the
 tickets are back in `/api/events/`.
 
+And with more buyers than tickets:
+
+```bash
+python tools/onsale.py --buyers 2000 --at-once 64
+# → 500 held, 1500 sold out, 0 failed
+```
+
 ---
 
 ## What's interesting here
 
 | | |
 |---|---|
-| **No read-then-write** | Taking tickets is one conditional `UPDATE`. Nothing in Python reads "1 left" and then decides, so two buyers can't both read it. |
+| **No read-then-write** | Taking tickets and writing the hold is one SQL statement, with the condition on the `UPDATE`. Nothing in Python reads "1 left" and then decides, so two buyers can't both read it. |
 | **The database refuses to oversell** | A `CHECK` constraint on the ticket type: `held <= capacity - sold`. It's the backstop for any code that ever skips the rule above. |
 | **One winner per hold** | Every change of a hold's status is `UPDATE … WHERE status = 'active'`. Whoever changes the row adjusts the counters; whoever changes nothing gets told why. |
 | **Checkout you can retry** | An `Idempotency-Key` header, stored in the same transaction as the order. A retry replays the first answer. A second request with the same key at the same instant waits on the unique index and replays too. |
@@ -73,6 +82,9 @@ tickets are back in `/api/events/`.
 | **Email after the payment commits, at least once** | Queued with `transaction.on_commit(…, robust=True)`, and a periodic task resends anything that never went out. |
 | **An audit you can run** | `python manage.py audit_inventory` recounts `held` and `sold` from the rows and fails if a counter disagrees. |
 | **Races tested for real** | The concurrency tests run threads with their own connections against PostgreSQL and commit for real. |
+| **Measured under a sale** | 64 buyers at once after one ticket type: 122 holds a second became 553, by finding [what gave out first](#what-gives-out-first). |
+| **Deployed in the middle of one** | CI puts it on a Kubernetes cluster, opens a sale and replaces every pod while it runs. No buyer may get an error, every order has to end up paid, and the stock has to add up. |
+| **A payment is one trace** | From the customer's request through Redis, a worker, the webhook and Redis again, to the email. |
 
 ---
 
@@ -82,13 +94,18 @@ Stock is two counters on the ticket type: `held` (in someone's basket) and
 `sold`. Taking two tickets is this, and nothing else:
 
 ```sql
-UPDATE tickets_tickettype
-   SET held = held + 2
- WHERE id = 1
-   AND held <= capacity - sold - 2;
+WITH reserved AS (
+    UPDATE tickets_tickettype
+       SET held = held + 2
+     WHERE id = 1
+       AND held <= capacity - sold - 2
+    RETURNING id
+)
+INSERT INTO tickets_hold (…)
+SELECT … FROM reserved;
 ```
 
-One row updated: the tickets are yours. None: there weren't enough. Under READ
+One hold written: the tickets are yours. None: there weren't enough. Under READ
 COMMITTED, if another transaction updated the same row first, PostgreSQL makes
 this one wait for it to commit and then evaluates the `WHERE` again against the
 row the other one wrote. The decision and the write are one statement, so there
@@ -98,10 +115,42 @@ The `CHECK` constraint is there in case that rule is ever bypassed: a raw update
 that tries `sold = capacity, held = 1` is rejected by the database
 (`test_the_database_itself_refuses_to_oversell`).
 
-**The cost.** Every hold for one ticket type queues on that one row's lock. For
-a general-admission ticket at a big on-sale, that row is the hot spot. I haven't
-measured where it gives out. The usual fix is to split a ticket type's stock
-across several rows and pick one per request; I haven't built it.
+## What gives out first
+
+Every hold for one ticket type queues on that one row's lock, so for a
+general-admission ticket at a big on-sale that row is the hot spot. This README
+used to say so and add that I hadn't measured it.
+[`tools/onsale.py`](tools/onsale.py) is how I did: 3,000 buyers, 64 at a time,
+all after the same ticket type, over HTTP.
+
+| Holds per second (p99) | PostgreSQL on the same machine | 1.5 ms away |
+|---|---|---|
+| As it was | 122 (672 ms) | 107 (828 ms) |
+| Database connections kept open | 381 (266 ms) | 217 (506 ms) |
+| And a hold in one statement | 553 (136 ms) | 497 (149 ms) |
+
+**First it wasn't the row at all.** Django opens a database connection for every
+request unless told otherwise, and opening one took 7 ms, against 4 ms for
+everything else in the request. `CONN_MAX_AGE` keeps one per worker.
+
+**Then it was the row, and the reason was mine.** The `UPDATE` and the `INSERT`
+of the hold were two statements in a transaction, so the row stayed locked while
+the `INSERT` and then the `COMMIT` crossed the network. With PostgreSQL 1.5 ms
+away, one ticket type stopped at about 250 holds a second however many workers
+were asking. As one statement, the lock never waits for the network, and the
+same row takes about 1,900. Payments had a smaller version of the same thing, a
+savepoint that did nothing but add a round trip: 214 a second became 330.
+
+**Now it's Python.** The API runs out of CPU long before the row does. The lock
+still costs something: the same buyers spread over 64 ticket types get 2,500.
+Splitting a ticket type's stock over several rows would win that back, and I
+haven't built it because nothing here needs it yet.
+
+*The table: everything on one 2-core Linux machine, the buyers included, 16
+gunicorn workers, PostgreSQL 16, median of three runs. The 1.5 ms is a proxy that
+delays every packet. The numbers for a single row: `place_hold` and the webhook
+handler called directly from 48 processes, through that proxy, without the API
+in front.*
 
 ## Checkout and the Idempotency-Key
 
@@ -218,9 +267,67 @@ The email is sent by a Celery task queued with
   out, so a worker that dies between the two will send it again. I'd rather a
   customer got their tickets twice than not at all.
 
+## Following a payment
+
+One request pays. What it sets off crosses four processes, and when a customer
+says the email never came, the question is where it stopped.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.tracing.yml up
+python tools/one_trace.py
+```
+
+```
+     0.0 ms     4.1 ms  web     POST fakepay/orders/<uuid:order_id>/pay/
+     3.0 ms     0.9 ms  web       apply_async/tickets.tasks.deliver_webhook
+     5.3 ms     7.3 ms  worker      run/tickets.tasks.deliver_webhook
+     5.5 ms     6.8 ms  worker        POST
+     6.1 ms     5.8 ms  web             POST api/webhooks/payments/
+    11.0 ms     0.7 ms  web               apply_async/tickets.tasks.send_order_confirmation
+    13.0 ms    13.8 ms  worker              run/tickets.tasks.send_order_confirmation
+```
+
+That's one trace, with the queries left out here: when it started, how long it
+took, and which process it was in. Celery carries the trace in the message's
+headers and `urllib` in the webhook's. The full one is in Jaeger at
+`localhost:16686`, and it's where the useless savepoint showed up.
+
+Tracing is off, and not even imported, unless `OTEL_EXPORTER_OTLP_ENDPOINT` says
+where to send it ([`boxoffice/tracing.py`](boxoffice/tracing.py)). Spans hold the
+text of each query and never its values. CI buys a ticket, asks Jaeger for the
+trace, and fails if a hop is missing or the customer's address is in it.
+
+## On Kubernetes
+
+```bash
+kind create cluster
+docker build -t boxoffice:dev . && kind load docker-image boxoffice:dev
+kubectl apply -k k8s
+tools/deploy_during_sale.sh
+```
+
+The last line is the point. It opens a sale from inside the cluster, where eight
+buyers at a time hold, check out and pay for two minutes, and replaces every web
+and worker pod while they do. It fails if one buyer gets an error, if an order
+is never confirmed as paid, or if the audit finds a ticket out of place. What
+makes it pass:
+
+- **A pod keeps serving for five seconds after it's told to stop.** It is taken
+  out of the Service at the same moment, but not every node hears about it at
+  once, and until they do they send it buyers.
+- **Readiness asks the database, liveness doesn't.** A pod that can't reach
+  PostgreSQL gets no traffic. Restarting it wouldn't bring the database back.
+- **New pods wait for the migrations** (`migrate --check`), which run once, in a
+  Job, and not in every pod at the same time.
+- **A worker finishes what it has.** What it can't finish goes back to the queue
+  (`acks_late`), and the tables make a second run harmless.
+
+PostgreSQL and Redis are in there so the cluster stands on its own. Anywhere that
+matters they'd be managed services.
+
 ## Tests
 
-94 tests, all against PostgreSQL 16: CI runs them on a `postgres:16` service
+96 tests, all against PostgreSQL 16: CI runs them on a `postgres:16` service
 container, along with `ruff` and a check that the migrations match the models.
 One of them sends a webhook over real HTTP to a live server.
 
@@ -258,8 +365,8 @@ on purpose to see them fail:
   real system ties holds to a session.
 - **Seat maps.** General admission only: a ticket type is a count, not a set of
   numbered seats.
-- **Queueing for an on-sale.** Nothing meters a surge; every request goes
-  straight to the row lock described above.
+- **Queueing for an on-sale.** Nothing meters a surge: every request goes
+  straight to the API, and past its limit they all get slower together.
 
 ## API
 
@@ -285,6 +392,9 @@ tickets/payments.py      verify a webhook, apply it once, ask the provider when 
 tickets/fakepay.py       the stand-in payment provider
 tickets/tasks.py         the sweeps, webhook delivery, the confirmation email, the resend net
 tickets/views.py         the HTTP layer, kept thin
+boxoffice/tracing.py     OpenTelemetry, when there's somewhere to send it
+k8s/                     what `kubectl apply -k` needs
+tools/                   the sale, the trace check and the deploy in the middle
 tests/                   test_concurrency.py and test_payment_races.py first
 ```
 
