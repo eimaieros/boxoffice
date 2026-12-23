@@ -12,15 +12,13 @@ the write.
 
 [![CI](https://github.com/eimaieros/boxoffice/actions/workflows/ci.yml/badge.svg)](https://github.com/eimaieros/boxoffice/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
-![96 tests](https://img.shields.io/badge/tests-96-brightgreen)
 
 Built with Django 6.1, Django REST Framework, PostgreSQL 16, Celery and Redis.
 Traced with OpenTelemetry. Runs on Kubernetes, where CI deploys it in the middle
 of a sale.
 
 ```bash
-git clone <this-repo> && cd boxoffice
+git clone https://github.com/eimaieros/boxoffice && cd boxoffice
 docker compose up
 # → http://localhost:8000/api/events/
 ```
@@ -68,7 +66,7 @@ python tools/onsale.py --buyers 2000 --at-once 64
 
 ---
 
-## What's interesting here
+## What it does about it
 
 | | |
 |---|---|
@@ -118,10 +116,9 @@ that tries `sold = capacity, held = 1` is rejected by the database
 ## What gives out first
 
 Every hold for one ticket type queues on that one row's lock, so for a
-general-admission ticket at a big on-sale that row is the hot spot. This README
-used to say so and add that I hadn't measured it.
-[`tools/onsale.py`](tools/onsale.py) is how I did: 3,000 buyers, 64 at a time,
-all after the same ticket type, over HTTP.
+general-admission ticket at a big on-sale that row is the hot spot.
+[`tools/onsale.py`](tools/onsale.py) measures it: 3,000 buyers, 64 at a time, all
+after the same ticket type, over HTTP.
 
 | Holds per second (p99) | PostgreSQL on the same machine | 1.5 ms away |
 |---|---|---|
@@ -332,14 +329,12 @@ matters they'd be managed services.
 
 ## Tests
 
-96 tests, all against PostgreSQL 16: CI runs them on a `postgres:16` service
-container, along with `ruff` and a check that the migrations match the models.
-One of them sends a webhook over real HTTP to a live server.
+They all run on PostgreSQL, in CI on 16 and on 19. One of them sends a webhook over
+real HTTP to a live server. With [uv](https://docs.astral.sh/uv/):
 
 ```bash
 docker compose up -d db
-pip install -r requirements-dev.txt
-pytest -q
+uv run pytest
 ```
 
 [`tests/test_concurrency.py`](tests/test_concurrency.py) and

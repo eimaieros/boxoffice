@@ -11,13 +11,15 @@ jobs:
   test:
     runs-on: ubuntu-latest
 
-    # Real PostgreSQL, because that's what the tests are about: row locks,
-    # a conditional UPDATE re-checked after a wait, SKIP LOCKED, a unique
-    # index that makes a second insert wait. SQLite has none of that, and a
-    # suite run against it would pass whether or not any of this worked.
+    # What the README claims is about how PostgreSQL locks rows, so: on the one it
+    # runs on, and on the newest.
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: [16, 19]
     services:
       postgres:
-        image: postgres:16
+        image: postgres:${{ matrix.postgres }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -34,45 +36,32 @@ jobs:
       POSTGRES_PASSWORD: postgres
 
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: '3.12'
-          cache: pip
-          cache-dependency-path: requirements-dev.txt
-
-      - run: pip install -r requirements-dev.txt
-
+      - run: uv sync --locked
       - name: Lint
         run: |
-          ruff check .
-          ruff format --check .
-
+          uv run ruff check .
+          uv run ruff format --check .
       - name: Migrations match the models
-        run: python manage.py makemigrations --check --dry-run
-
-      # The concurrency tests repeat the checkout-against-sweep race 15 times
-      # per run; a lucky ordering on one run is not a pass.
-      # `set -o pipefail`: in a pipeline the exit status belongs to the last
-      # command, and `tee` always succeeds.
-      - name: Tests
-        run: |
-          set -o pipefail
-          pytest -q | tee /tmp/pytest.txt
-
-      - name: The README still says how many tests there are
-        run: python tools/contagem.py /tmp/pytest.txt
-
+        run: uv run manage.py makemigrations --check --dry-run
+      - run: uv run pytest -q
       - name: Management commands against a migrated database
         run: |
-          python manage.py migrate --noinput
-          python manage.py seed_demo
-          python manage.py audit_inventory
+          uv run manage.py migrate --noinput
+          uv run manage.py seed_demo
+          uv run manage.py audit_inventory
 
   docker:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: The whole stack comes up
         run: >
           docker compose -f docker-compose.yml -f docker-compose.tracing.yml
@@ -90,7 +79,9 @@ jobs:
   kubernetes:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: A cluster with the app on it
         run: |
           kind create cluster --wait 120s

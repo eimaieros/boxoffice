@@ -3,7 +3,26 @@ name = "boxoffice"
 version = "0.1.0"
 description = "A ticketing backend in Django and PostgreSQL: holds that expire, a checkout you can retry, and stock that can't oversell."
 requires-python = ">=3.12"
-license = { text = "MIT" }
+license = "MIT"
+dependencies = [
+    "Django>=6.1,<6.2",
+    "djangorestframework>=3.18,<4",
+    "celery[redis]>=5.4,<6",
+    "psycopg[binary]>=3.2,<4",
+    "gunicorn>=23,<28",
+    "opentelemetry-sdk>=1.46,<2",
+    "opentelemetry-exporter-otlp-proto-http>=1.46,<2",
+    "opentelemetry-instrumentation-celery>=0.67b0,<1",
+    "opentelemetry-instrumentation-django>=0.67b0,<1",
+    "opentelemetry-instrumentation-psycopg>=0.67b0,<1",
+    "opentelemetry-instrumentation-urllib>=0.67b0,<1",
+]
+
+[dependency-groups]
+dev = ["pytest>=8,<10", "pytest-django>=4.9,<5", "ruff>=0.8"]
+
+[tool.uv]
+package = false
 
 [tool.pytest.ini_options]
 DJANGO_SETTINGS_MODULE = "boxoffice.settings_test"
