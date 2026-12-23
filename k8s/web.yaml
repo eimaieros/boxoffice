@@ -73,13 +73,6 @@ spec:
           livenessProbe:
             tcpSocket: { port: http }
             periodSeconds: 10
-          # A pod being replaced is told to stop at the same moment as it is
-          # taken out of the Service, and some nodes hear about the second
-          # part late. Keep serving for a few seconds, or those buyers get a
-          # refused connection.
-          lifecycle:
-            preStop:
-              sleep: { seconds: 5 }
           resources:
             requests: { cpu: 250m, memory: 256Mi }
             limits: { memory: 512Mi }
