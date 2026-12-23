@@ -73,7 +73,38 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Compose file is valid
-        run: docker compose config --quiet
-      - name: Image builds
-        run: docker build -t boxoffice .
+      - name: The whole stack comes up
+        run: >
+          docker compose -f docker-compose.yml -f docker-compose.tracing.yml
+          up --build --detach --wait
+      - name: A payment is one trace, all the way to the email
+        run: python3 tools/one_trace.py
+      - name: More buyers than tickets
+        run: |
+          python3 tools/onsale.py --buyers 1000 --at-once 32
+          docker compose exec -T web python manage.py audit_inventory
+      - name: What the containers said
+        if: failure()
+        run: docker compose logs --tail 60
+
+  kubernetes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: A cluster with the app on it
+        run: |
+          kind create cluster --wait 120s
+          docker build -t boxoffice:dev .
+          kind load docker-image boxoffice:dev
+          kubectl apply -k k8s
+          kubectl wait --for=condition=Complete job/migrate --timeout=300s
+          kubectl rollout status deployment/web --timeout=180s
+          kubectl rollout status deployment/worker --timeout=60s
+      - name: Deploy in the middle of a sale
+        run: tools/deploy_during_sale.sh
+      - name: What the cluster said
+        if: failure()
+        run: |
+          kubectl get pods -o wide
+          kubectl get events --sort-by=.lastTimestamp | tail -40
+          kubectl logs deployment/web --all-containers --tail=60
