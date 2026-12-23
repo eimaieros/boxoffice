@@ -26,6 +26,16 @@ def test_a_hold_takes_tickets_off_sale(api, standing):
     assert listed["available"] == 7
 
 
+def test_a_hold_is_one_statement(standing, django_assert_num_queries):
+    """The ticket type's row is locked from the UPDATE to the commit. A second
+    statement in there puts a network round trip inside that lock."""
+    with django_assert_num_queries(1):
+        placed = inventory.place_hold(standing, 2)
+
+    assert refreshed(placed).quantity == 2
+    assert placed.ticket_type == standing
+
+
 def test_asking_for_more_than_is_left_is_409_and_changes_nothing(api, make_ticket_type):
     few = make_ticket_type(capacity=2)
 

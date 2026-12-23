@@ -14,6 +14,7 @@ The rules it keeps:
   checkout, a release and the sweep from deadlocking each other.
 """
 
+import uuid
 from collections import defaultdict
 from datetime import timedelta
 
@@ -54,17 +55,44 @@ class HoldGone(InventoryError):
         super().__init__(self.message)
 
 
-def _reserve(ticket_type_id, quantity):
-    # The condition sits on the UPDATE itself. When two requests race for the
-    # same row, PostgreSQL makes the second one wait for the first to commit
-    # and then re-checks the WHERE clause against the row the first one wrote.
-    return (
-        TicketType.objects.filter(
-            pk=ticket_type_id,
-            held__lte=F("capacity") - F("sold") - quantity,
-        ).update(held=F("held") + quantity)
-        == 1
+# Take the tickets and write the hold in one statement. The condition sits on
+# the UPDATE itself: when two requests race for the same row, PostgreSQL makes
+# the second one wait for the first to commit and then re-checks the WHERE
+# clause against the row the first one wrote.
+#
+# One statement also means one round trip. The ticket type's row stays locked
+# until the commit, and with the UPDATE and the INSERT sent separately it was
+# locked while the network and Python did their part. At a big on-sale every
+# buyer is in that queue.
+PLACE_HOLD = """
+    WITH reserved AS (
+        UPDATE tickets_tickettype
+           SET held = held + %(quantity)s
+         WHERE id = %(ticket_type)s
+           AND held <= capacity - sold - %(quantity)s
+        RETURNING id
     )
+    INSERT INTO tickets_hold (id, ticket_type_id, quantity, status, expires_at, created_at)
+    SELECT %(id)s, id, %(quantity)s, %(status)s, %(expires_at)s, %(created_at)s
+      FROM reserved
+    RETURNING id, ticket_type_id, quantity, status, expires_at, created_at
+"""
+
+
+def _reserve(ticket_type_id, quantity, expires_at):
+    """The new hold, or None if there weren't enough tickets left."""
+    placed = Hold.objects.raw(
+        PLACE_HOLD,
+        {
+            "id": uuid.uuid4(),
+            "ticket_type": ticket_type_id,
+            "quantity": quantity,
+            "status": Hold.Status.ACTIVE,
+            "expires_at": expires_at,
+            "created_at": timezone.now(),
+        },
+    )
+    return next(iter(placed), None)
 
 
 def place_hold(ticket_type, quantity, now=None):
@@ -72,20 +100,16 @@ def place_hold(ticket_type, quantity, now=None):
     if ticket_type.event.starts_at <= now:
         raise SalesClosed()
 
-    with transaction.atomic():
-        if not _reserve(ticket_type.pk, quantity):
-            # Holds that have lapsed but haven't been swept yet still count as
-            # held. Sweep this ticket type now and try once more before telling
-            # someone it's sold out when it isn't.
-            if not expire_holds(now=now, ticket_type_id=ticket_type.pk) or not _reserve(
-                ticket_type.pk, quantity
-            ):
-                raise SoldOut()
-        return Hold.objects.create(
-            ticket_type=ticket_type,
-            quantity=quantity,
-            expires_at=now + timedelta(seconds=settings.HOLD_TTL_SECONDS),
-        )
+    expires_at = now + timedelta(seconds=settings.HOLD_TTL_SECONDS)
+    hold = _reserve(ticket_type.pk, quantity, expires_at)
+    # Holds that have lapsed but haven't been swept yet still count as held.
+    # Sweep this ticket type now and try once more before telling someone it's
+    # sold out when it isn't.
+    if hold is None and expire_holds(now=now, ticket_type_id=ticket_type.pk):
+        hold = _reserve(ticket_type.pk, quantity, expires_at)
+    if hold is None:
+        raise SoldOut()
+    return hold
 
 
 def release_hold(hold_id):
