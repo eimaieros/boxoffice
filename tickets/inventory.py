@@ -198,7 +198,9 @@ def mark_paid(order_id, now=None):
     from .tasks import send_order_confirmation
 
     now = now or timezone.now()
-    with transaction.atomic():
+    # No savepoint: the webhook that calls this is already in a transaction,
+    # and closing one here is another round trip with the ticket type locked.
+    with transaction.atomic(savepoint=False):
         paid = Order.objects.filter(pk=order_id, status=Order.Status.PENDING).update(
             status=Order.Status.PAID, paid_at=now
         )
@@ -221,7 +223,7 @@ def mark_paid(order_id, now=None):
 
 def mark_failed(order_id):
     """The provider says the payment failed: give the tickets back."""
-    with transaction.atomic():
+    with transaction.atomic(savepoint=False):
         failed = Order.objects.filter(pk=order_id, status=Order.Status.PENDING).update(
             status=Order.Status.FAILED
         )
