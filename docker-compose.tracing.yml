@@ -1,0 +1,16 @@
+# docker compose -f docker-compose.yml -f docker-compose.tracing.yml up
+# Then http://localhost:16686 for the traces.
+x-tracing: &tracing
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+
+services:
+  jaeger:
+    image: jaegertracing/jaeger:2.11.0
+    ports: ["16686:16686"]
+
+  web:
+    environment: { <<: *tracing, OTEL_SERVICE_NAME: web }
+  worker:
+    environment: { <<: *tracing, OTEL_SERVICE_NAME: worker }
+  beat:
+    environment: { <<: *tracing, OTEL_SERVICE_NAME: beat }
