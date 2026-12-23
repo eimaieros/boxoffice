@@ -309,18 +309,22 @@ tools/deploy_during_sale.sh
 The last line is the point. It opens a sale from inside the cluster, where eight
 buyers at a time hold, check out and pay for two minutes, and replaces every web
 and worker pod while they do. It fails if one buyer gets an error, if an order
-is never confirmed as paid, or if the audit finds a ticket out of place. What
-makes it pass:
+isn't confirmed as paid, or if the audit finds a ticket out of place. The first
+time CI ran it, 10,455 people bought a ticket, none of them got an error and
+every order was paid. What makes it pass:
 
 - **A pod keeps serving for five seconds after it's told to stop.** It is taken
   out of the Service at the same moment, but not every node hears about it at
-  once, and until they do they send it buyers.
+  once, and until they do they send it buyers. I took the pause out to see if it
+  mattered, and [58 of 6,203 buyers got an error](https://github.com/eimaieros/boxoffice/pull/2).
 - **Readiness asks the database, liveness doesn't.** A pod that can't reach
   PostgreSQL gets no traffic. Restarting it wouldn't bring the database back.
 - **New pods wait for the migrations** (`migrate --check`), which run once, in a
   Job, and not in every pod at the same time.
-- **A worker finishes what it has.** What it can't finish goes back to the queue
-  (`acks_late`), and the tables make a second run harmless.
+- **A worker finishes what it has** before it stops. If it's killed first, Redis
+  only hands its tasks out again after an hour, but nothing waits for that: beat
+  finds the missing email in the orders table within minutes, and asks the
+  provider about the payment when its time runs out.
 
 PostgreSQL and Redis are in there so the cluster stands on its own. Anywhere that
 matters they'd be managed services.

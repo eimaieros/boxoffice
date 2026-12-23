@@ -14,8 +14,7 @@ spec:
         runAsNonRoot: true
         runAsUser: 1000
         seccompProfile: { type: RuntimeDefault }
-      # On SIGTERM Celery takes no more tasks and finishes the ones it has. If
-      # it's killed anyway, acks_late puts the task back in the queue.
+      # On SIGTERM Celery takes no more tasks and finishes the ones it has.
       terminationGracePeriodSeconds: 60
       initContainers:
         - name: wait-for-migrations
