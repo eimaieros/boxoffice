@@ -1,0 +1,46 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: worker }
+  template:
+    metadata:
+      labels: { app: worker }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: { type: RuntimeDefault }
+      # On SIGTERM Celery takes no more tasks and finishes the ones it has. If
+      # it's killed anyway, acks_late puts the task back in the queue.
+      terminationGracePeriodSeconds: 60
+      initContainers:
+        - name: wait-for-migrations
+          image: boxoffice
+          command: [sh, -c, "until python manage.py migrate --check >/dev/null 2>&1; do sleep 2; done"]
+          envFrom: &env
+            - configMapRef: { name: boxoffice }
+            - secretRef: { name: boxoffice }
+          securityContext: &locked
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+      containers:
+        # No probe. If the process dies Kubernetes restarts it, and a ping
+        # through Redis would restart healthy workers whenever Redis is slow.
+        - name: worker
+          image: boxoffice
+          command: [celery, -A, boxoffice, worker, --loglevel=info, --concurrency, "2"]
+          envFrom: *env
+          securityContext: *locked
+          resources:
+            requests: { cpu: 100m, memory: 320Mi }
+            limits: { memory: 640Mi }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: {}

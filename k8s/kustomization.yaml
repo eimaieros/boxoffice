@@ -1,0 +1,35 @@
+# kubectl apply -k k8s
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - db.yaml
+  - redis.yaml
+  - migrate.yaml
+  - web.yaml
+  - worker.yaml
+  - beat.yaml
+
+images:
+  - name: boxoffice
+    newTag: dev
+
+# Generated, so their names carry a hash of what's in them: change a value and
+# the pods that read it roll over by themselves.
+configMapGenerator:
+  - name: boxoffice
+    literals:
+      - POSTGRES_HOST=db
+      - POSTGRES_DB=boxoffice
+      - POSTGRES_USER=postgres
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - DJANGO_ALLOWED_HOSTS=web
+      - FAKEPAY_WEBHOOK_URL=http://web/api/webhooks/payments/
+
+# For a cluster on a laptop. A real one gets these from a secret store.
+secretGenerator:
+  - name: boxoffice
+    literals:
+      - POSTGRES_PASSWORD=dev-only
+      - DJANGO_SECRET_KEY=dev-only
+      - PAYMENT_WEBHOOK_SECRET=dev-only

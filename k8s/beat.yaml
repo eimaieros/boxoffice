@@ -1,0 +1,38 @@
+# One, and never two: the old one goes before the new one starts. A second
+# would only queue every sweep twice, which does no harm, but it's no use either.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: beat
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: beat }
+  template:
+    metadata:
+      labels: { app: beat }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: beat
+          image: boxoffice
+          command: [celery, -A, boxoffice, beat, --loglevel=info, --schedule, /tmp/celerybeat-schedule]
+          envFrom:
+            - configMapRef: { name: boxoffice }
+            - secretRef: { name: boxoffice }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 256Mi }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: {}

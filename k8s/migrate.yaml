@@ -1,0 +1,20 @@
+# Migrations run once per release, here, and not in every web pod at the same
+# time. The pods wait for it: see wait-for-migrations in web.yaml. A Job can't
+# be edited, so this one removes itself and leaves the name free for the next.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate
+spec:
+  backoffLimit: 10
+  ttlSecondsAfterFinished: 300
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: migrate
+          image: boxoffice
+          command: [sh, -c, "python manage.py migrate --noinput && python manage.py seed_demo"]
+          envFrom:
+            - configMapRef: { name: boxoffice }
+            - secretRef: { name: boxoffice }

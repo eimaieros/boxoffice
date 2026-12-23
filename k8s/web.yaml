@@ -1,0 +1,92 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+spec:
+  selector: { app: web }
+  ports: [{ port: 80, targetPort: http }]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: web
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app: web }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  replicas: 3
+  strategy:
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  selector:
+    matchLabels: { app: web }
+  template:
+    metadata:
+      labels: { app: web }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: { type: RuntimeDefault }
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: { app: web }
+      # preStop, then gunicorn's own 30 seconds to finish what it's answering.
+      terminationGracePeriodSeconds: 40
+      initContainers:
+        - name: wait-for-migrations
+          image: boxoffice
+          command: [sh, -c, "until python manage.py migrate --check >/dev/null 2>&1; do sleep 2; done"]
+          envFrom: &env
+            - configMapRef: { name: boxoffice }
+            - secretRef: { name: boxoffice }
+          securityContext: &locked
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+      containers:
+        - name: web
+          image: boxoffice
+          command: [gunicorn, boxoffice.wsgi, --bind, "0.0.0.0:8000", --workers, "2"]
+          envFrom: *env
+          securityContext: *locked
+          ports: [{ name: http, containerPort: 8000 }]
+          # A pod that can't reach PostgreSQL gets no traffic. Django refuses
+          # a Host it doesn't know, and the probe would send the pod's IP.
+          readinessProbe:
+            httpGet:
+              path: /api/health/
+              port: http
+              httpHeaders: [{ name: Host, value: web }]
+            periodSeconds: 5
+            timeoutSeconds: 3
+          # Not the health check: that one asks the database, and restarting
+          # every web pod won't bring a database back.
+          livenessProbe:
+            tcpSocket: { port: http }
+            periodSeconds: 10
+          # A pod being replaced is told to stop at the same moment as it is
+          # taken out of the Service, and some nodes hear about the second
+          # part late. Keep serving for a few seconds, or those buyers get a
+          # refused connection.
+          lifecycle:
+            preStop:
+              sleep: { seconds: 5 }
+          resources:
+            requests: { cpu: 250m, memory: 256Mi }
+            limits: { memory: 512Mi }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        # gunicorn's heartbeat file. In memory, so a slow disk can't make a
+        # worker look dead.
+        - name: tmp
+          emptyDir: { medium: Memory, sizeLimit: 32Mi }
