@@ -49,6 +49,17 @@ class TicketType(models.Model):
     def __str__(self):
         return f"{self.event} · {self.name}"
 
+    def save(self, *args, **kwargs):
+        """Everything but the counters.
+
+        The admin changes a price by reading the row and writing all of it back.
+        In the middle of a sale, that would undo every hold placed in between.
+        """
+        if not self._state.adding and kwargs.get("update_fields") is None:
+            names = {field.name for field in self._meta.concrete_fields if not field.primary_key}
+            kwargs["update_fields"] = names - {"held", "sold"}
+        super().save(*args, **kwargs)
+
     @property
     def available(self):
         return self.capacity - self.held - self.sold

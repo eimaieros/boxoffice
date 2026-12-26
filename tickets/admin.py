@@ -17,33 +17,42 @@ class EventAdmin(admin.ModelAdmin):
     inlines = [TicketTypeInline]
 
 
+class ReadOnlyAdmin(admin.ModelAdmin):
+    """To look at. Deleting a hold here would leave its tickets counted as held
+    for good, and deleting a key or an event would let it happen twice."""
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
 @admin.register(Hold)
-class HoldAdmin(admin.ModelAdmin):
+class HoldAdmin(ReadOnlyAdmin):
     list_display = ["id", "ticket_type", "quantity", "status", "expires_at"]
     list_filter = ["status"]
-    readonly_fields = [f.name for f in Hold._meta.fields]
 
 
 @admin.register(Order)
-class OrderAdmin(admin.ModelAdmin):
+class OrderAdmin(ReadOnlyAdmin):
     list_display = ["id", "ticket_type", "quantity", "status", "refund_due", "created_at"]
     list_filter = ["status", "refund_due"]
-    readonly_fields = [f.name for f in Order._meta.fields]
 
 
 @admin.register(IdempotencyKey)
-class IdempotencyKeyAdmin(admin.ModelAdmin):
+class IdempotencyKeyAdmin(ReadOnlyAdmin):
     list_display = ["key", "response_status", "created_at"]
-    readonly_fields = [f.name for f in IdempotencyKey._meta.fields]
 
 
 @admin.register(WebhookEvent)
-class WebhookEventAdmin(admin.ModelAdmin):
+class WebhookEventAdmin(ReadOnlyAdmin):
     list_display = ["event_id", "type", "received_at"]
-    readonly_fields = [f.name for f in WebhookEvent._meta.fields]
 
 
 @admin.register(FakePayment)
-class FakePaymentAdmin(admin.ModelAdmin):
+class FakePaymentAdmin(ReadOnlyAdmin):
     list_display = ["order_id", "outcome", "amount_cents", "created_at"]
-    readonly_fields = [f.name for f in FakePayment._meta.fields]
