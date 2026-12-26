@@ -1,3 +1,4 @@
+import smtplib
 import uuid
 from datetime import timedelta
 
@@ -82,6 +83,22 @@ def test_a_confirmation_that_never_got_queued_is_sent_by_the_sweep(standing):
     assert tasks.send_pending_confirmations.delay().get() == 1
     assert len(mail.outbox) == 1
     assert tasks.send_pending_confirmations.delay().get() == 0
+
+
+def test_a_mail_server_that_is_down_is_left_to_the_sweep(standing, monkeypatch):
+    order = pending_order(standing)
+    inventory.mark_paid(order.pk, now=timezone.now() - timedelta(minutes=5))
+
+    def down(**kwargs):
+        raise smtplib.SMTPServerDisconnected("Connection unexpectedly closed")
+
+    with monkeypatch.context() as outage:
+        outage.setattr(tasks, "send_mail", down)
+        assert tasks.send_order_confirmation.delay(str(order.pk)).get() is False
+    assert refreshed(order).confirmation_sent_at is None
+
+    assert tasks.send_pending_confirmations.delay().get() == 1
+    assert len(mail.outbox) == 1
 
 
 def test_the_sweep_leaves_recent_payments_to_the_normal_path(standing):
