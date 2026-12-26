@@ -52,6 +52,20 @@ def test_a_bad_signature_changes_nothing(standing, webhook):
     assert not WebhookEvent.objects.exists()
 
 
+def test_a_signature_with_an_accent_in_it_is_only_a_bad_signature(standing, webhook):
+    response = webhook(pending_order(standing), signature=f"t={int(time.time())},v1=é")
+
+    assert response.status_code == 400
+
+
+def test_an_event_about_something_that_isnt_an_order_is_refused(standing, webhook):
+    """And not a 500, which the provider would send again for days."""
+    response = webhook(pending_order(standing), order_id="not-a-uuid")
+
+    assert response.status_code == 400
+    assert not WebhookEvent.objects.exists()
+
+
 def test_a_replayed_old_signature_is_rejected(standing, webhook):
     """A copy of a genuine request, captured and sent again later, must not count."""
     order = pending_order(standing)
@@ -132,6 +146,24 @@ def test_an_order_nobody_paid_expires_and_its_tickets_go_back(standing):
     assert refreshed(order).status == Order.Status.EXPIRED
     assert (refreshed(standing).held, standing.sold) == (0, 0)
     assert inventory.audit() == []
+
+
+def test_an_order_the_provider_chokes_on_doesnt_hold_up_the_rest(standing, monkeypatch):
+    first, second = pending_order(standing), pending_order(standing)
+    past_deadline(second)
+    Order.objects.filter(pk=first.pk).update(expires_at=timezone.now() - timedelta(hours=1))
+    lookup = fakepay.lookup
+
+    def choke(order_id):
+        if order_id == first.pk:
+            raise ConnectionError("no answer")
+        return lookup(order_id)
+
+    monkeypatch.setattr(fakepay, "lookup", choke)
+
+    assert tasks.expire_unpaid_orders.delay().get() == {"unsettled": 1, "expired": 1}
+    assert refreshed(first).status == Order.Status.PENDING
+    assert refreshed(second).status == Order.Status.EXPIRED
 
 
 def test_orders_still_within_their_deadline_are_left_alone(standing):

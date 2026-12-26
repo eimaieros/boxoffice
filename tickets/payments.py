@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import json
 import time
+import uuid
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
@@ -48,8 +49,9 @@ def verify(body, header, now=None, secret=None):
     if abs(now - timestamp) > TOLERANCE_SECONDS:
         raise InvalidSignature("Signature timestamp is outside the tolerance.")
     expected = sign(body, timestamp=timestamp, secret=secret).split("v1=", 1)[1]
-    # compare_digest takes the same time however many characters match.
-    if not hmac.compare_digest(expected, received):
+    # compare_digest takes the same time however many characters match. As bytes,
+    # because it won't compare a string with an accent in it.
+    if not hmac.compare_digest(expected.encode(), received.encode()):
         raise InvalidSignature("Signature does not match.")
 
 
@@ -60,8 +62,8 @@ def handle(body, header):
         event = json.loads(body)
         event_id, event_type = event["id"], event["type"]
         data = event["data"]
-        order_id = data["order_id"]
-    except (ValueError, KeyError, TypeError) as exc:
+        order_id = uuid.UUID(data["order_id"])
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise InvalidEvent("Unreadable event.") from exc
     if event_type not in ("payment.succeeded", "payment.failed"):
         return "ignored"

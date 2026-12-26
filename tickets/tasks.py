@@ -1,3 +1,4 @@
+import logging
 import urllib.error
 import urllib.request
 from datetime import timedelta
@@ -9,6 +10,8 @@ from django.utils import timezone
 
 from . import fakepay, inventory, payments
 from .models import IdempotencyKey, Order
+
+logger = logging.getLogger(__name__)
 
 SWEEP_BATCH = 500
 
@@ -28,13 +31,17 @@ def expire_stale_holds():
             return total
 
 
-@shared_task(bind=True, max_retries=5)
-def send_order_confirmation(self, order_id):
+@shared_task
+def send_order_confirmation(order_id):
     """Email the confirmation. At least once, not exactly once.
 
-    The flag is set after the email goes out, so a worker that dies in between
-    sends it again on the retry. A ticket confirmation arriving twice is a
-    shrug; one that never arrives is a support ticket.
+    The flag is set after the email goes out, so if a worker dies in between it
+    goes out again. A ticket confirmation arriving twice is a shrug; one that
+    never arrives is a support ticket.
+
+    It doesn't try again by itself. The order still has no confirmation, and
+    send_pending_confirmations finds it within a minute or two. With both at it,
+    a mail server that is down for an hour would leave sixty tasks per order.
     """
     order = Order.objects.select_related("ticket_type__event").get(pk=order_id)
     if order.confirmation_sent_at is not None:
@@ -55,7 +62,8 @@ def send_order_confirmation(self, order_id):
             recipient_list=[order.email],
         )
     except OSError as exc:  # smtplib's errors are OSErrors too
-        raise self.retry(exc=exc, countdown=2**self.request.retries * 30) from exc
+        logger.warning("order %s: the confirmation didn't go out: %s", order.pk, exc)
+        return False
 
     Order.objects.filter(pk=order.pk).update(confirmation_sent_at=timezone.now())
     return True
@@ -63,16 +71,20 @@ def send_order_confirmation(self, order_id):
 
 @shared_task
 def send_pending_confirmations(older_than_seconds=120):
-    """The safety net for confirmations of paid orders that were never queued.
+    """Confirmations that were never queued, or that the mail server refused.
 
     `on_commit(..., robust=True)` means an order still succeeds when the
     broker is down at that moment; the orders table itself is the record of
     what still has to be sent.
     """
     cutoff = timezone.now() - timedelta(seconds=older_than_seconds)
-    pending = Order.objects.filter(
-        status=Order.Status.PAID, confirmation_sent_at__isnull=True, paid_at__lte=cutoff
-    ).values_list("pk", flat=True)[:200]
+    pending = (
+        Order.objects.filter(
+            status=Order.Status.PAID, confirmation_sent_at__isnull=True, paid_at__lte=cutoff
+        )
+        .order_by("paid_at")
+        .values_list("pk", flat=True)[:200]
+    )
     for order_id in pending:
         send_order_confirmation.delay(str(order_id))
     return len(pending)
@@ -97,7 +109,13 @@ def expire_unpaid_orders():
     ).order_by("expires_at")[:200]
     outcomes = {}
     for order in due:
-        outcome = payments.reconcile(order)
+        try:
+            outcome = payments.reconcile(order)
+        except Exception:
+            # It is the oldest, so it would be the first again next time, and
+            # nobody behind it would ever get their tickets back on sale.
+            logger.exception("order %s couldn't be settled", order.pk)
+            outcome = "unsettled"
         outcomes[outcome] = outcomes.get(outcome, 0) + 1
     return outcomes
 
